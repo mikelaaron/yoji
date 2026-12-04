@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { ensurePolling } from './capy';
 import { appTier } from './presence';
-import { eventDetailInput, eventFields, provider } from './integrationsSchema';
+import { eventDetailInput, eventFields, mcpAgentConfig, provider } from './integrationsSchema';
 import { userMutation, userQuery } from './lib';
 import { convexOverlay } from './overlay';
 import { canvasAgent, asana, google, providers, slack } from './providers';
@@ -289,10 +289,12 @@ export const saveConnection = internalMutation({
     expiresAt: v.optional(v.number()),
     scope: v.optional(v.string()),
     meta: v.optional(v.any()),
+    /** An MCP agent's config given by the caller (agents.connectMcp); otherwise it comes from the overlay. */
+    agent: v.optional(mcpAgentConfig),
   },
-  handler: async (ctx, a): Promise<Id<'connections'>> => {
+  handler: async (ctx, { agent: given, ...a }): Promise<Id<'connections'>> => {
     const existing = await ctx.db.query('connections').withIndex('by_provider', (q) => q.eq('provider', a.provider).eq('accountId', a.accountId)).unique();
-    const agent = a.provider === CANVAS && !existing?.agent ? convexOverlay.agent?.().config : undefined;
+    const agent = a.provider !== CANVAS ? undefined : given ?? (!existing?.agent ? convexOverlay.agent?.().config : undefined);
     let id: Id<'connections'>;
     if (existing) {
       id = existing._id;

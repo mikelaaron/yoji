@@ -1,0 +1,7 @@
+# yoji's backend on the Mac Studio: Convex's self-hosted backend, plus socat so the backend can reach the
+# Shared Space bridge on the Mac as http://127.0.0.1:4501 (yoji allows plain http only to loopback).
+FROM ghcr.io/convex/convex-backend:latest
+RUN apt-get update && apt-get install -y --no-install-recommends socat && rm -rf /var/lib/apt/lists/*
+COPY entry.sh /convex/entry.sh
+RUN chmod +x /convex/entry.sh
+ENTRYPOINT ["/convex/entry.sh"]

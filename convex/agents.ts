@@ -5,10 +5,12 @@
 import { ConvexError, v } from 'convex/values';
 import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
+import { internalAction, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from './_generated/server';
 import { isOwner, userAction, userMutation, userQuery, type Loaded } from './lib';
 import { ensurePolling } from './capy';
-import { bindRow, sealInput } from './tokens';
+import { bindRow, sealInput, sealTokens } from './tokens';
+import { call as mcpCall, DEFAULT_TOOLS } from './adapters/mcpClient';
+import { cleanServerUrl } from './providers/mcp';
 import { nudgePush } from './push';
 import { CAPY_CONNECTION, issueTruths, itemIssue, mirrorCanvasChats, mirrorCanvasOutbox, mirrorCanvasRows, threadCaptain, threadFlight } from './agentTables';
 import { sortCaptains, type Captain } from '../src/shared/captains';
@@ -21,6 +23,8 @@ import { urlRefusal } from './net';
 import { mcpAdapter } from './adapters/mcp';
 import type { AgentConnection } from '../src/shared/agentAdapter';
 import { CANVAS } from '../src/shared/canvasAgent';
+
+declare const process: { env: Record<string, string | undefined> };
 
 /** Every agent turn. Turns never carry images: those are Slack's, and reach the apps only signed, through the Inbox list. */
 export const canvasRows = (ctx: QueryCtx): Promise<Omit<Doc<'inbox'>, 'images'>[]> => ctx.db.query('inbox').withIndex('by_external', (q) => q.eq('provider', CANVAS)).collect();
@@ -285,5 +289,49 @@ export const workItems = userQuery({
   handler: async (ctx): Promise<FlightIssue[]> => {
     const truths = await issueTruths(ctx);
     return (await ctx.db.query('agentWorkItems').withIndex('by_external', (q) => q.eq('connectionId', CAPY_CONNECTION)).collect()).map((r) => ({ ...itemIssue(r), ...truths.get(r.externalId) }));
+  },
+});
+
+/**
+ * Connects an agent that speaks yoji's agent-chat contract over MCP (docs: FORK-NOTES.md, convex/adapters/mcpClient.ts)
+ * with a URL and a bearer token, instead of the private overlay's OAuth sign-in. The token is checked with one events
+ * call, sealed like every other token, and stored with no expiry, so it's used until you disconnect or reconnect.
+ */
+async function connectMcpAgent(ctx: ActionCtx, raw: { url: string; token: string; label?: string }): Promise<null> {
+  const url = cleanServerUrl(raw.url);
+  if (!url) throw new ConvexError('That isn’t an http(s) URL.');
+  const why = urlRefusal(url);
+  if (why) throw new ConvexError(why);
+  const token = raw.token.trim();
+  if (!/^\S{16,512}$/.test(token)) throw new ConvexError('That token is too short or has spaces in it.');
+  const label = (raw.label ?? '').trim().slice(0, 60) || new URL(url).host;
+  const config = { kind: 'mcp' as const, url, label, tools: DEFAULT_TOOLS };
+  await mcpCall(config, token, DEFAULT_TOOLS.events, { limit: 1 }).catch((e: unknown) => {
+    throw new ConvexError(`${label} didn’t accept the connection: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url)));
+  const accountId = `url:${Array.from(digest.slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  const sealed = await sealTokens({ accessToken: token }, '');
+  const id = await ctx.runMutation(internal.integrations.saveConnection, { provider: CANVAS, accountId, label, accessToken: sealed.accessToken, agent: config });
+  await bindRow(ctx, 'connections', id);
+  return null;
+}
+
+/** Settings: connect an MCP agent with its URL and a bearer token. */
+export const connectMcp = userAction({
+  args: { url: v.string(), token: v.string(), label: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<null> => connectMcpAgent(ctx, args),
+});
+
+/**
+ * The same from the deployment's admin (studio/connect-shared-space.sh): the token is read from the deployment's
+ * YOJI_MCP_AGENT_TOKEN, which the script pipes in and removes afterwards, so it never appears in a command line.
+ */
+export const connectMcpFromEnv = internalAction({
+  args: { url: v.string(), label: v.optional(v.string()) },
+  handler: async (ctx, { url, label }): Promise<null> => {
+    const token = process.env.YOJI_MCP_AGENT_TOKEN;
+    if (!token) throw new ConvexError('YOJI_MCP_AGENT_TOKEN isn’t set on the deployment.');
+    return connectMcpAgent(ctx, { url, token, ...(label ? { label } : {}) });
   },
 });

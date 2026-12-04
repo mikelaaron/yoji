@@ -1,6 +1,6 @@
 # mikelaaron/yoji: fork notes
 
-This is a fork of [firecrawl/yoji](https://github.com/firecrawl/yoji). It exists so Michael can try yoji with his own agents (Claude, Codex, Grok, Gemini) and pin the version he runs. Upstream's files are unchanged. This file is the only addition so far.
+This is a fork of [firecrawl/yoji](https://github.com/firecrawl/yoji). It exists so Michael can try yoji with his own agents (Claude, Codex, Grok, Gemini) and pin the version he runs. Changes from upstream are kept small: one new action in `convex/agents.ts`, one optional argument in `convex/integrations.ts`, a test, and the `studio/` scripts for running it on the Mac Studio. See "What's built" below.
 
 ## Evaluation, 2026-12-03 (upstream `ab72d37`, v0.1.6)
 
@@ -27,6 +27,63 @@ Everything ran on the Mac Studio inside an Apple `container` (`studio-render:1`:
 - **Secrets are handled carefully.** Tokens are encrypted with AES-256-GCM and bound to their own row. Slack requests are signature-checked, and file links are signed with HMAC and expire.
 - **Prompt injection is contained.** Once a chat has read your inbox or a tool's output, it can only draft. It can't send.
 - **Watch for this:** an ad-hoc or self-signed Mac build keeps the sign-in session in `~/Library/Application Support/yoji/session`, readable by your user. On the Studio every agent runs as that user. So use a Developer ID build (the session goes in the Keychain), or don't sign yoji in on the Studio.
+
+## What's built (2026-12-03)
+
+Option 1 below, with (a): a self-hosted backend on the Studio and Shared Space as the agent.
+
+### In this fork
+
+- **`agents.connectMcp({url, token, label?})`** (`convex/agents.ts`). Connects a generic MCP agent (`kind: 'mcp'`) with a URL and a bearer token, with no OAuth.
+  - Before saving anything, it checks the token with one `chat_events_list` call.
+  - It stores the token sealed (AES-GCM, bound to its row), with no expiry.
+  - The same URL updates the same row.
+  - It follows the usual URL rules: https only, and no private addresses unless `YOJI_ALLOW_PRIVATE_URLS=1`.
+- **`agents.connectMcpFromEnv({url, label?})`** (internal) does the same, but reads the token from the deployment variable `YOJI_MCP_AGENT_TOKEN`. That way the token never appears in a command line or in logs. `studio/connect-shared-space.sh` sets that variable, calls the action, and then removes it.
+- **`integrations.saveConnection`** takes an optional `agent` config. Before this, the only source for an agent config was Firecrawl's private overlay.
+- **Tests:** `convex/agentsMcpConnect.test.ts`, 5 tests. In the container: `pnpm typecheck` passes, and `pnpm test` passes 3,501 tests with 1 skipped.
+- **Not built yet:** a Settings form for `connectMcp`. The composer still says "Message Agent…" instead of the connection's label.
+
+### On the Studio: `studio/`
+
+| File | What it does |
+| --- | --- |
+| `backend/Containerfile`, `backend/entry.sh` | Builds `yoji-backend:1` from the official Convex backend image, plus `socat`. Inside the container, `127.0.0.1:4501` is forwarded to the host gateway (`192.168.64.1:4501`), where the Shared Space bridge listens. So the agent URL is `http://127.0.0.1:4501/yoji`, a loopback address that `YOJI_ALLOW_PRIVATE_URLS=1` allows over plain http. |
+| `backend/run.sh` | Starts the `yoji-backend` container if it isn't running: 4 CPUs, 4 GB, ports 3210/3211 on `127.0.0.1` only. Data is kept in `~/Library/Application Support/yoji-backend/data` (mode 700), and anonymous usage reporting is off. |
+| `backend/service.sh install` | A LaunchAgent (`studio.yoji-backend`) that runs `run.sh` at login and every 5 minutes. |
+| `backend/deploy.sh` | Pushes this checkout's Convex functions to the backend and sets any missing keys: the encryption key, the file-proxy secret, and the JWT keys. Everything runs in a container, and the admin key is passed over stdin. |
+| `backend/convex.sh …` | Runs any Convex CLI command against the backend, e.g. `studio/backend/convex.sh data connections`. |
+| `connect-shared-space.sh` | Creates a new bridge token. Shared Space keeps only its SHA-256. yoji keeps it sealed. |
+
+**Back these up:** `~/Library/Application Support/yoji-backend/data`, and the deployment's `YOJI_ENCRYPTION_KEY`. Without that key, the stored tokens can't be opened.
+
+### To finish (needs Michael)
+
+The backend container is running and deployed. The bridge works against a test copy of the board. What's left:
+
+1. **macOS pop-up.** Connections from the Mac to the container's published ports (`127.0.0.1:3210`) are reset. This is most likely the macOS pop-up that appeared when `container` first published a port (probably Local Network). Answer it, or allow it in System Settings → Privacy & Security → Local Network. Check: `curl http://127.0.0.1:3210/version`.
+2. **Tailscale HTTPS.** Turn on HTTPS certificates at https://login.tailscale.com/admin/dns. Then serve the backend on the tailnet:
+       tailscale serve --bg --https=443 http://127.0.0.1:3210
+       tailscale serve --bg --https=8443 http://127.0.0.1:3211
+3. **Keep the backend running:** `~/Developer/yoji/studio/backend/service.sh install`
+4. **Shared Space.** Merge the `yoji-bridge` PR, then run `scripts/service.sh restart` in `~/Developer/shared-space`.
+5. **Connect:** `~/Developer/yoji/studio/connect-shared-space.sh`
+6. **Claim the deployment.** In the yoji app, choose "Use a deployment you already have" with `https://michaels-mac-studio.tail8d105e.ts.net`. When it asks for the admin key, get it with `container exec yoji-backend ./generate_admin_key.sh` and paste it straight into the app. Then pair the MacBook from Settings → Devices.
+7. **Later:** Google Calendar needs a Google OAuth client ([docs/google.md](docs/google.md)). The redirect goes to the `ts.net` address.
+
+### In Shared Space (branch `yoji-bridge`, separate PR)
+
+`src/yoji.ts` is an MCP endpoint at `http://192.168.64.1:4501/yoji`. It is bound to the container network only and needs a bearer token. Browsers are refused: any request with an `Origin` header gets a 403.
+
+| In yoji | On the board |
+| --- | --- |
+| Start a chat in the Agents tab | Posts a new idea (`created_by: you via yoji`). Claude plans it. |
+| A message in the chat | Added as a comment on the idea. While subtasks are running, a copy also goes to each active subtask. A finished idea goes back to `idea`, so Claude plans again. |
+| The Approval / Sign-off card | Shown when an agent asks for approval, or when an idea waits for your final sign-off. **Approve** or **Send back** decides it, the same as on the board. |
+| Agent turns | Plans, comments from Claude, Codex, Grok and Gemini, review hand-offs, and failures. Each is labelled with the agent's name. |
+| Files | Not yet. The bridge refuses them with `not_supported`. |
+
+Every request is processed once per `requestId`. Tested with 9 `node:test` cases, and end to end through yoji's own UI in a container (`.eval/shots3/`): a question shows as a card, and Approve plus Send answer sets the board's task to approved. A typed message lands as a comment.
 
 ## What fits and what doesn't
 
