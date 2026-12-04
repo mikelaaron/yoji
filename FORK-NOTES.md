@@ -53,6 +53,7 @@ Option 1 below, with (a): a self-hosted backend on the Studio and Shared Space a
 | `backend/service.sh install` | A LaunchAgent (`studio.yoji-backend`) that runs `run.sh` at login and every 5 minutes. |
 | `backend/deploy.sh` | Pushes this checkout's Convex functions to the backend and sets any missing keys: the encryption key, the file-proxy secret, and the JWT keys. Everything runs in a container, and the admin key is passed over stdin. |
 | `backend/convex.sh …` | Runs any Convex CLI command against the backend, e.g. `studio/backend/convex.sh data connections`. |
+| `claim-code.sh` | Prints a one-time claim code for "Create your account" (the backend keeps only its hash) and asks you to confirm the device that uses it, like `pnpm run setup -- --new-claim-code`. |
 | `connect-shared-space.sh` | Creates a new bridge token. Shared Space keeps only its SHA-256. yoji keeps it sealed. |
 
 **Back these up:** `~/Library/Application Support/yoji-backend/data`, and the deployment's `YOJI_ENCRYPTION_KEY`. Without that key, the stored tokens can't be opened.
@@ -68,7 +69,7 @@ The backend container is running and deployed. The bridge works against a test c
 3. **Keep the backend running:** `~/Developer/yoji/studio/backend/service.sh install`
 4. **Shared Space.** Merge the `yoji-bridge` PR, then run `scripts/service.sh restart` in `~/Developer/shared-space`.
 5. **Connect:** `~/Developer/yoji/studio/connect-shared-space.sh`
-6. **Claim the deployment.** In the yoji app, choose "Use a deployment you already have" with `https://michaels-mac-studio.tail8d105e.ts.net`. When it asks for the admin key, get it with `container exec yoji-backend ./generate_admin_key.sh` and paste it straight into the app. Then pair the MacBook from Settings → Devices.
+6. **Claim the deployment.** Install yoji (the signed v0.1.6 release is in /Applications on the Studio). In the app, choose "Use a deployment you already have" with `https://michaels-mac-studio.tail8d105e.ts.net`. On "Create your account", run `~/Developer/yoji/studio/claim-code.sh` in a terminal and paste the code it prints into **Code**. The script then shows the device and a check number; answer y if they match the app. Then pair the MacBook from Settings → Devices.
 7. **Later:** Google Calendar needs a Google OAuth client ([docs/google.md](docs/google.md)). The redirect goes to the `ts.net` address.
 
 ### In Shared Space (branch `yoji-bridge`, separate PR)
