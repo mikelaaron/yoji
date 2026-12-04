@@ -55,6 +55,7 @@ Option 1 below, with (a): a self-hosted backend on the Studio and Shared Space a
 | `backend/deploy.sh` | Pushes this checkout's Convex functions to the backend and sets any missing keys: the encryption key, the file-proxy secret, and the JWT keys. Everything runs in a container, and the admin key is passed over stdin. |
 | `backend/convex.sh …` | Runs any Convex CLI command against the backend, e.g. `studio/backend/convex.sh data connections`. |
 | `claim-code.sh` | Prints a one-time claim code for "Create your account" (the backend keeps only its hash) and asks you to confirm the device that uses it, like `pnpm run setup -- --new-claim-code`. |
+| `convex/studio.ts` | `studio:forgetChat`: deletes one MCP agent chat (its turns and their mirrored rows) and can move the connection's event cursor. Used once to remove the test chat (#27) left from testing against a copy of the board, and to move the cursor back to the live board's latest event. Run with `studio/backend/convex.sh run studio:forgetChat '{…}'`. |
 | `connect-shared-space.sh` | Creates a new bridge token. Shared Space keeps only its SHA-256. yoji keeps it sealed. |
 
 **Back these up:** `~/Library/Application Support/yoji-backend/data`, and the deployment's `YOJI_ENCRYPTION_KEY`. Without that key, the stored tokens can't be opened.
